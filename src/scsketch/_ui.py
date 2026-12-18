@@ -109,12 +109,18 @@ def _wire_empty_states(selections_predicates: VBox, empty_genes: ipyw.HTML) -> N
 # gene description, pathway table) is added only while it has something to show.
 _COLUMNS_TWO = "minmax(0, 2fr) minmax(280px, 1fr)"
 _COLUMNS_THREE = "minmax(0, 1.6fr) minmax(260px, 1fr) minmax(280px, 1fr)"
+# Keep the main plot's 1.6 / 3.6 share and give all space saved by the
+# sidebar cap to the extra plot. The narrow-output CSS still stacks the panels.
+_COLUMNS_MULTIVIEW = (
+    "minmax(0, calc(100% * 1.6 / 3.6)) "
+    "clamp(260px, calc(100% / 3.6), 360px) minmax(280px, 1fr)"
+)
 
 
 def _wire_details_visibility(
-    workspace: GridBox, details: VBox, watched: List[ipyw.Widget]
+    workspace: GridBox, details: VBox, multi_view: VBox, gene_details: VBox
 ) -> None:
-    """Show the details column only while one of ``watched`` is visible.
+    """Size the details column according to the currently visible content.
 
     The result and multi-view handlers already toggle ``layout.display`` on
     these containers (and ``_results`` sometimes replaces their ``Layout``
@@ -123,11 +129,15 @@ def _wire_details_visibility(
     """
 
     def sync(*_args) -> None:
-        has_content = any(w.layout.display != "none" for w in watched)
-        details.layout.display = "flex" if has_content else "none"
-        workspace.layout.grid_template_columns = (
-            _COLUMNS_THREE if has_content else _COLUMNS_TWO
-        )
+        showing_views = multi_view.layout.display != "none"
+        showing_details = gene_details.layout.display != "none"
+        details.layout.display = "flex" if showing_views or showing_details else "none"
+        if showing_views:
+            workspace.layout.grid_template_columns = _COLUMNS_MULTIVIEW
+        else:
+            workspace.layout.grid_template_columns = (
+                _COLUMNS_THREE if showing_details else _COLUMNS_TWO
+            )
 
     def rebind(change) -> None:
         old, new = change["old"], change["new"]
@@ -140,7 +150,7 @@ def _wire_details_visibility(
             new.observe(sync, names=["display"])
         sync()
 
-    for w in watched:
+    for w in (multi_view, gene_details):
         w.layout.observe(sync, names=["display"])
         w.observe(rebind, names=["layout"])
     sync()
@@ -439,7 +449,10 @@ def build_controls(
             chip_text += " plot"
         view_chip = ipyw.HTML(f'<span class="sc-chip">{html.escape(chip_text)}</span>')
         view_chip.add_class("sc-view-chip")
-        extra_view_children.extend([view_chip, view.show()])
+        view_box = view.show()
+        if str(label).strip().casefold() in {"pca", "pca plot"}:
+            view_box.add_class("sc-pca-view")
+        extra_view_children.extend([view_chip, view_box])
     multi_view_container = VBox(
         extra_view_children,
         layout=Layout(
@@ -549,7 +562,7 @@ def build_controls(
     )
     workspace.add_class("sc-workspace")
     _wire_details_visibility(
-        workspace, details, [multi_view_container, pathway_table_container]
+        workspace, details, multi_view_container, pathway_table_container
     )
 
     # The full pathway diagram keeps the width available below the workspace.

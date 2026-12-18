@@ -1,9 +1,11 @@
+import ipywidgets as ipyw
 import numpy as np
 import pandas as pd
 from anndata import AnnData
 
 from jscatter import Line, Scatter
 from scsketch._action_log import apply_action_log_entry
+from scsketch._ui import _COLUMNS_MULTIVIEW, _COLUMNS_THREE, _COLUMNS_TWO
 from scsketch._utils import Selection
 from scsketch.scsketch import ScSketch
 
@@ -73,6 +75,47 @@ def test_extra_views_enable_multi_view_panel_and_share_color_map():
     assert pca.width() == "auto"
     assert pca.height() == sketch._extra_view_size
     assert pca._color_map_order == list(sketch.categorical_color_maps["cluster"])
+
+
+def test_sidebar_cap_follows_multiview_and_survives_details_layout_replacement():
+    adata = _adata()
+    sketch = ScSketch(
+        adata=adata,
+        metadata_cols=["cluster"],
+        color_by_default="cluster",
+        extra_views={"PCA": _extra_view(adata)},
+    )
+    ctrl = sketch._ctrl
+    workspace = next(w for w in ctrl.ui.children if "sc-workspace" in w._dom_classes)
+    assert workspace.layout.grid_template_columns == _COLUMNS_MULTIVIEW
+    assert "360px" in _COLUMNS_MULTIVIEW
+
+    ctrl.multi_view_toggle.value = False
+    assert workspace.layout.grid_template_columns == _COLUMNS_TWO
+    ctrl.pathway_table_container.children = (ipyw.HTML("Gene details"),)
+    ctrl.pathway_table_container.layout = ipyw.Layout(display="flex")
+    assert workspace.layout.grid_template_columns == _COLUMNS_THREE
+    ctrl.multi_view_toggle.value = True
+    assert workspace.layout.grid_template_columns == _COLUMNS_MULTIVIEW
+    ctrl.multi_view_toggle.value = False
+    assert workspace.layout.grid_template_columns == _COLUMNS_THREE
+    ctrl.pathway_table_container.layout.display = "none"
+    assert workspace.layout.grid_template_columns == _COLUMNS_TWO
+
+
+def test_only_pca_views_opt_in_to_camera_fit():
+    adata = _adata()
+    sketch = ScSketch(
+        adata=adata,
+        metadata_cols=["cluster"],
+        color_by_default="cluster",
+        extra_views={"PCA plot": _extra_view(adata), "tSNE": _extra_view(adata)},
+    )
+    ctrl = sketch._ctrl
+    _, pca, _, tsne = ctrl.multi_view_container.children
+    assert "sc-pca-view" in pca._dom_classes
+    assert "sc-pca-view" not in tsne._dom_classes
+    assert "sc-pca-view" not in ctrl.plot_wrapper._dom_classes
 
 
 def test_extra_view_selection_syncs_with_main_scatter():

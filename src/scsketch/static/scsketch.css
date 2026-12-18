@@ -624,6 +624,17 @@
 .sc-root[data-sc-width="narrow"] .sc-sidebar { height: auto !important; min-height: 360px; }
 .sc-root[data-sc-width="narrow"] .sc-sidebar-genes { flex: 1 1 auto !important; }
 
+/* A stacked PCA panel has no neighbouring UMAP to set its row height.
+   Let its contents size the row and reserve space for the floating toolbar. */
+.sc-root[data-sc-width="narrow"] .sc-workspace:has(.sc-multiview.mod-active) .sc-details {
+  contain: none;
+  height: auto !important;
+  padding-bottom: 76px;
+}
+.sc-root[data-sc-width="narrow"] .sc-workspace:has(.sc-multiview.mod-active) .sc-sidebar {
+  max-height: 600px;
+}
+
 /* Align notebook Text/Label widgets with the adjacent native scatter buttons.
    Their default 2px margins otherwise overlap the next grid column. */
 .sc-selection-add,
