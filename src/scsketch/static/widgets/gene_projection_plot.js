@@ -97,7 +97,8 @@ function render({ model, el }) {
       : "Gene Expression vs Projection";
 
     const maxWidth = cssW - 40;
-    if (ctx.measureText(titleText).width > maxWidth) {
+    const wrapTitle = gene && ctx.measureText(titleText).width > maxWidth;
+    if (wrapTitle) {
       const parts = titleText.split(" for ");
       ctx.fillText(parts[0], cssW / 2, 8);
       if (parts[1]) ctx.fillText("for " + parts[1], cssW / 2, 26);
@@ -126,7 +127,7 @@ function render({ model, el }) {
     const marginLeft = 45;
     const marginRight = 25;
     const marginBottom = 40;
-    const marginTop = 25;
+    const marginTop = wrapTitle ? 46 : 25;
 
     const innerWidth = (cssW - marginLeft - marginRight) * shrinkFactor;
     const innerHeight = (cssH - marginTop - marginBottom) * shrinkFactor;

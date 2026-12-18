@@ -478,7 +478,7 @@
   padding: 0;
   line-height: 14px;
 }
-/* Tighter gap between the "Gene" title, the search box and the table. */
+/* Tighter gap between the section title, the search box and the table. */
 .sc-sidebar .ct-search-input { margin-bottom: 4px; }
 .sc-sidebar .correlation-table { margin-top: 4px; }
 .sc-divider { height: 1px; background: var(--sc-border); flex: none; }
@@ -544,6 +544,28 @@
   min-width: 0;
   min-height: 0;
   width: 100%;
+}
+.sc-root .sc-annotation-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 13px;
+  color: var(--sc-text-muted);
+}
+.sc-root .sc-annotation-loading::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--sc-border-control);
+  border-top-color: currentColor;
+  animation: sc-annotation-spin 0.8s linear infinite;
+}
+@keyframes sc-annotation-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .sc-root .sc-annotation-loading::before { animation: none; }
 }
 /* The responsive projection canvas is shorter in a column than in a dock. */
 .sc-details .widget-vbox:has(> .gene-projection-plot) {

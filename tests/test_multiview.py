@@ -1,6 +1,9 @@
+import asyncio
+
 import ipywidgets as ipyw
 import numpy as np
 import pandas as pd
+import pytest
 from anndata import AnnData
 
 from jscatter import Line, Scatter
@@ -239,3 +242,140 @@ def test_session_round_trip_restores_multi_view_toggle_state():
     assert session["state"]["multi_view"] is False
     assert target._ctrl.multi_view_toggle.value is False
     assert target._ctrl.multi_view_container.layout.display == "none"
+
+
+def _show_gene_results(mode, *, initial_gene=None):
+    adata = _adata()
+    sketch = ScSketch(
+        adata=adata,
+        metadata_cols=["cluster"],
+        color_by_default="cluster",
+        extra_views={"PCA": _extra_view(adata)},
+    )
+    rows = [
+        {"attribute": gene, "interval": (0.8, 0.001)}
+        for gene in adata.var_names
+    ]
+    if mode == "directional":
+        sketch.scatter.widget.lasso_type = "brush"
+        sketch.active_selection = _selection([0, 1])
+        sketch._show_directional_results([rows], initial_gene=initial_gene)
+    else:
+        sketch.scatter.widget.lasso_type = "freeform"
+        sketch._show_diffexpr_results(
+            rows, "Unsaved selection", selected_indices=np.array([0, 1]),
+            initial_gene=initial_gene,
+        )
+    return sketch
+
+
+@pytest.mark.parametrize("mode", ["directional", "differential"])
+def test_toggle_reveals_latest_gene_without_replaying_click(monkeypatch, mode):
+    calls = []
+
+    def description(gene, *, species):
+        calls.append(gene)
+        return {"symbol": gene}
+
+    monkeypatch.setattr("scsketch._results.fetch_gene_description", description)
+    monkeypatch.setattr("scsketch._results.fetch_pathways", lambda *a, **kw: [])
+    sketch = _show_gene_results(mode, initial_gene="GeneA")
+    ctrl = sketch._ctrl
+    table = ctrl.selections_predicates.children[0]
+    plot_box = ctrl.pathway_table_container.children[0 if mode == "directional" else 1]
+    plot = plot_box.children[-1]
+    assert table.selected_gene == "GeneA"
+    assert calls == []
+    assert ctrl.multi_view_toggle.value
+    assert plot_box.layout.display == "none"
+
+    for gene in ("GeneA", "GeneB"):
+        ctrl.multi_view_toggle.value = True
+        table.selected_gene = gene
+        assert plot_box.layout.display == "none"
+        assert gene not in calls
+        actions = len(sketch.action_log)
+        ctrl.multi_view_toggle.value = False
+        assert ctrl.multi_view_container.layout.display == "none"
+        assert ctrl.pathway_table_container.layout.display != "none"
+        assert plot_box.layout.display == "block"
+        assert plot.gene == gene
+        assert calls[-1] == gene
+        assert [a["type"] for a in sketch.action_log[actions:]] == ["toggle_multi_view"]
+        if mode == "directional":
+            assert len(plot.data) == 2
+            expected = 0 if gene == "GeneA" else 1
+            assert plot.data[0]["expression"] == pytest.approx(expected)
+        else:
+            assert len(plot.data["selected"]) == len(plot.data["background"]) == 50
+            assert "selected n=2" in plot_box.children[0].value
+
+    ctrl.multi_view_toggle.value = True
+    ctrl.multi_view_toggle.value = False
+    assert calls == ["GeneA", "GeneB"]
+    sketch._clear_results_display()
+    ctrl.multi_view_toggle.value = True
+    ctrl.multi_view_toggle.value = False
+    assert not ctrl.pathway_table_container.children
+    assert ctrl.pathway_table_container.layout.display == "none"
+
+
+def test_plots_precede_lookups_and_stale_completions_are_ignored(monkeypatch):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        requests = []
+
+        def submit(executor, fn):
+            future = loop.create_future()
+            requests.append(future)
+            return future
+
+        monkeypatch.setattr(loop, "run_in_executor", submit)
+        sketch = _show_gene_results("directional")
+        ctrl = sketch._ctrl
+        table = ctrl.selections_predicates.children[0]
+        plot_box, info = ctrl.pathway_table_container.children
+        description, message, pathways = info.children
+        table.selected_gene = "GeneA"
+        assert requests == []
+        ctrl.multi_view_toggle.value = False
+        assert plot_box.children[0].gene == "GeneA"
+        assert "Loading gene description" in description.value
+        assert "Loading Reactome pathways" in message.value
+        old_description, old_pathways = requests
+        old_pathways.set_result([{"name": "Old pathway", "stId": "R-OLD"}])
+        await asyncio.sleep(0)
+        assert pathways.data and "Loading" not in message.value
+        assert "Loading" in description.value
+
+        # The old reply has already arrived but its UI update is still queued.
+        old_description.set_result({"symbol": "GeneA"})
+        table.selected_gene = "GeneB"
+        await asyncio.sleep(0)
+        assert plot_box.children[0].gene == "GeneB"
+        assert not pathways.data
+        assert "Loading" in description.value and "GeneA" not in description.value
+        requests[2].set_result({"symbol": "GeneB"})
+        requests[3].set_exception(TimeoutError())
+        await asyncio.sleep(0)
+        assert "GeneB" in description.value
+        assert "Could not load" in message.value
+        assert plot_box.layout.display == "block"
+
+        table.selected_gene = "GeneA"
+        sketch.scatter.widget.lasso_type = "freeform"
+        assert all(f.cancelled() for f in requests[-2:])
+        sketch._show_diffexpr_results(
+            [{"attribute": "GeneB", "interval": (4, 0.001)}],
+            "Current selection", selected_indices=np.array([0, 1]),
+        )
+        ctrl.selections_predicates.children[0].selected_gene = "GeneB"
+        description, plot_box = ctrl.pathway_table_container.children
+        assert plot_box.children[1].gene == "GeneB"
+        assert "Loading gene description" in description.value
+        assert len(requests) == 7  # DE only needs the description.
+        sketch._clear_results_display()
+        assert requests[-1].cancelled()
+        assert not ctrl.pathway_table_container.children
+
+    asyncio.run(exercise())

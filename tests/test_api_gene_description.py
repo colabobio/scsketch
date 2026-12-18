@@ -218,3 +218,27 @@ def test_gene_symbols_to_uniprot_accepts_species_override(monkeypatch):
             15,
         )
     ]
+
+
+def test_annotations_retry_after_network_errors_and_cache_by_species(monkeypatch):
+    import requests
+
+    calls = []
+
+    def fake_get(url, *, params, timeout):
+        calls.append(params["species"])
+        if len(calls) in (1, 3):
+            raise requests.Timeout()
+        if "mygene" in url:
+            return _Response({"hits": [{"symbol": "CACHE_TEST"}]})
+        return _Response([{"displayName": "Example", "stId": "R-1"}])
+
+    monkeypatch.setattr("scsketch._api.requests.get", fake_get)
+    assert fetch_gene_description("CACHE_TEST") is None
+    assert fetch_gene_description("CACHE_TEST")["symbol"] == "CACHE_TEST"
+    assert fetch_pathways("CACHE_TEST") == []
+    rows = fetch_pathways("CACHE_TEST")
+    rows[0]["name"] = "Edited"
+    assert fetch_pathways("CACHE_TEST", species=9606)[0]["name"] == "Example"
+    assert fetch_pathways("CACHE_TEST", species=6239)
+    assert calls == ["human", "human", "9606", "9606", "6239"]

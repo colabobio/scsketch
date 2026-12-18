@@ -519,7 +519,7 @@ def build_controls(
     )
     plot_wrapper.add_class("sc-plot")
 
-    # ── Sidebar: SELECTIONS | GENE | compute ─────────────────────────────────
+    # ── Sidebar: SELECTIONS | RESULTS | compute ──────────────────────────────
     empty_genes = _empty_state(
         "No selection yet", "Make a selection and compute to see the genes"
     )
@@ -532,7 +532,7 @@ def build_controls(
     divider = VBox([], layout=Layout(width="100%"))
     divider.add_class("sc-divider")
     genes_section = VBox(
-        [_section_title("Gene"), empty_genes, selections_predicates_wrapper],
+        [_section_title("Results"), empty_genes, selections_predicates_wrapper],
         layout=Layout(flex="1 1 0px", min_height="0px", overflow="auto"),
     )
     genes_section.add_class("sc-sidebar-genes")

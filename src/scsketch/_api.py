@@ -35,7 +35,6 @@ def _normalize_reactome_species(species: str | int | None = "human") -> str:
     return _REACTOME_SPECIES_ALIASES.get(text.lower(), text)
 
 
-@lru_cache(maxsize=512)
 def fetch_gene_description(
     gene: str,
     species: str | int = "human",
@@ -59,49 +58,60 @@ def fetch_gene_description(
     if not gene:
         return None
 
-    params = {"fields": _GENE_DESCRIPTION_FIELDS}
     try:
-        gene_upper = gene.upper()
-        if gene_upper.startswith("ENS"):
-            response = requests.get(
-                f"{_MYGENE_BASE}/gene/{gene}",
-                params=params,
-                timeout=15,
-            )
-            if response.status_code == 404:
-                return None
-            response.raise_for_status()
-            payload = response.json()
-        else:
-            query = (
-                f"wormbase:{gene}"
-                if gene_upper.startswith("WBGENE")
-                else f"symbol:{gene}"
-            )
-            response = requests.get(
-                f"{_MYGENE_BASE}/query",
-                params={
-                    "q": query,
-                    "fields": _GENE_DESCRIPTION_FIELDS,
-                    "species": species,
-                    "size": 1,
-                },
-                timeout=15,
-            )
-            response.raise_for_status()
-            hits = response.json().get("hits", [])
-            if not hits:
-                return None
-            payload = hits[0]
-
-        if not isinstance(payload, dict):
-            return None
-        if not (payload.get("summary") or payload.get("name") or payload.get("symbol")):
-            return None
-        return payload
+        return _lookup_description(gene, species)
     except requests.exceptions.RequestException as exc:
         logger.warning("Error fetching MyGene description for %s: %s", gene, exc)
         return None
+
+
+@lru_cache(maxsize=512)
+def _lookup_description(gene: str, species: str | int) -> Optional[dict]:
+    """Cache completed lookups only. Let request errors reach the caller."""
+    params = {"fields": _GENE_DESCRIPTION_FIELDS}
+    gene_upper = gene.upper()
+    if gene_upper.startswith("ENS"):
+        response = requests.get(
+            f"{_MYGENE_BASE}/gene/{gene}",
+            params=params,
+            timeout=15,
+        )
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        payload = response.json()
+    else:
+        query = (
+            f"wormbase:{gene}"
+            if gene_upper.startswith("WBGENE")
+            else f"symbol:{gene}"
+        )
+        response = requests.get(
+            f"{_MYGENE_BASE}/query",
+            params={
+                "q": query,
+                "fields": _GENE_DESCRIPTION_FIELDS,
+                "species": species,
+                "size": 1,
+            },
+            timeout=15,
+        )
+        response.raise_for_status()
+        hits = response.json().get("hits", [])
+        if not hits:
+            return None
+        payload = hits[0]
+
+    if not isinstance(payload, dict):
+        return None
+    if not (payload.get("summary") or payload.get("name") or payload.get("symbol")):
+        return None
+    return payload
+
+
+# Preserve the existing cache controls for callers and tests.
+fetch_gene_description.cache_clear = _lookup_description.cache_clear
+fetch_gene_description.cache_info = _lookup_description.cache_info
 
 
 def fetch_pathways(gene: str, species: str | int = "human") -> list[dict]:
@@ -120,22 +130,21 @@ def fetch_pathways(gene: str, species: str | int = "human") -> list[dict]:
     -------
     List of ``{"name": str, "stId": str}`` dicts, empty on error.
     """
-    url = f"{_REACTOME_BASE}/data/mapping/UniProt/{gene}/pathways"
     try:
-        response = requests.get(
-            url,
-            params={"species": _normalize_reactome_species(species)},
-            timeout=15,
-        )
-        response.raise_for_status()
-        pathways = response.json()
-        return [
-            {"name": entry["displayName"], "stId": entry["stId"]}
-            for entry in pathways
-        ]
+        rows = _lookup_pathways(gene, _normalize_reactome_species(species))
+        return [{"name": name, "stId": st_id} for name, st_id in rows]
     except requests.exceptions.RequestException as exc:
         logger.warning("Error fetching Reactome pathways for %s: %s", gene, exc)
         return []
+
+
+@lru_cache(maxsize=512)
+def _lookup_pathways(gene: str, species: str) -> tuple[tuple[str, str], ...]:
+    """Keep a caller's edits to the returned pathway list out of the cache."""
+    url = f"{_REACTOME_BASE}/data/mapping/UniProt/{gene}/pathways"
+    response = requests.get(url, params={"species": species}, timeout=15)
+    response.raise_for_status()
+    return tuple((entry["displayName"], entry["stId"]) for entry in response.json())
 
 
 def fetch_pathway_svg(pathway_id: str) -> Optional[str]:

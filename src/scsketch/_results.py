@@ -7,6 +7,7 @@ stateful class logic — all state is passed in explicitly.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from html import escape
 from typing import Callable, Optional
@@ -43,7 +44,7 @@ def _format_gene_description(gene: str, description: Optional[dict]) -> str:
         return (
             f'<div style="{base_style}">'
             f"<b>{safe_gene}</b><br>"
-            '<span style="color:#666;">No MyGene.info description found.</span>'
+            '<span style="color:#666;">No MyGene.info description available.</span>'
             "</div>"
         )
 
@@ -92,17 +93,151 @@ def _fetch_gene_description_for_display(
     gene: str,
     *,
     species: str | int,
-    gene_display_name: Optional[Callable[[str], str]],
+    display_gene: str,
 ) -> Optional[dict]:
     """Fetch annotation by internal gene id, then by readable display name."""
     description = fetch_gene_description(gene, species=species)
-    if description is not None or gene_display_name is None:
-        return description
-
-    display_gene = str(gene_display_name(gene)).strip()
-    if not display_gene or display_gene == gene:
+    if description is not None or not display_gene or display_gene == gene:
         return description
     return fetch_gene_description(display_gene, species=species)
+
+
+def _wire_gene_details(
+    *,
+    table: CorrelationTable,
+    results: VBox,
+    diagram: VBox,
+    plot_box: VBox,
+    plot: Callable[[str], None],
+    description: _HTML,
+    description_species: str | int,
+    gene_display_name: Optional[Callable[[str], str]],
+    on_gene_selected: Optional[Callable[[str], None]],
+    show_gene_details: Optional[Callable[[], bool]],
+    initial_gene: Optional[str],
+    pathway_table: Optional[PathwayTable] = None,
+    pathway_msg: Optional[_HTML] = None,
+    reactome_species: str | int = "human",
+) -> Callable[[], None]:
+    """Wire clicks once and return a callback for revealing the selected gene.
+
+    Each result table owns its lookups. Changing genes or removing the table
+    invalidates callbacks even if the underlying HTTP request is still running.
+    """
+    pending: list[asyncio.Future] = []
+    rendered_gene = ""
+
+    def cancel_pending():
+        for future in pending:
+            future.cancel()
+        pending.clear()
+
+    def load(target: _HTML, label: str, fetch: Callable, display: Callable):
+        target.value = (
+            f'<span class="sc-annotation-loading" role="status">Loading {label}…</span>'
+        )
+
+        def finish(future=None):
+            # A completed future may already be queued when the gene changes.
+            if future is not None:
+                if future.cancelled():
+                    return
+                if future not in pending:
+                    future.exception()  # Consume a possible error from a stale lookup.
+                    return
+                pending.remove(future)
+            try:
+                display(fetch() if future is None else future.result())
+            except Exception:
+                logger.exception("Error loading %s", label)
+                target.value = f"<em>Could not load {label}.</em>"
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # Plain Python scripts have no kernel loop to dispatch updates.
+            finish()
+        else:
+            # Only HTTP work runs in a worker. Widget writes stay on Jupyter's loop.
+            future = loop.run_in_executor(None, fetch)
+            pending.append(future)
+            future.add_done_callback(finish)
+
+    def render_selected():
+        nonlocal rendered_gene
+        gene = table.selected_gene
+        if not gene or gene == rendered_gene:
+            return
+        if show_gene_details is not None and not show_gene_details():
+            return
+
+        rendered_gene = gene
+        plot(gene)
+
+        display_gene = (
+            str(gene_display_name(gene)).strip() if gene_display_name else gene
+        )
+
+        def show_description(value):
+            description.value = _format_gene_description(gene, value)
+
+        load(
+            description,
+            "gene description",
+            lambda: _fetch_gene_description_for_display(
+                gene, species=description_species, display_gene=display_gene
+            ),
+            show_description,
+        )
+
+        if pathway_table is not None and pathway_msg is not None:
+            def show_pathways(pathways):
+                pathway_table.data = pathways
+                safe_gene = escape(gene)
+                pathway_msg.value = (
+                    f"<b>Reactome pathways for {safe_gene}</b>"
+                    if pathways
+                    else f"<em>No Reactome pathways available for {safe_gene}.</em>"
+                )
+
+            load(
+                pathway_msg,
+                "Reactome pathways",
+                lambda: fetch_pathways(gene, species=reactome_species),
+                show_pathways,
+            )
+
+    def on_gene_click(change):
+        nonlocal rendered_gene
+        cancel_pending()
+        rendered_gene = ""
+        diagram.layout.display = "none"
+        plot_box.layout.display = "none"
+        description.value = ""
+        if pathway_table is not None and pathway_msg is not None:
+            pathway_table.selected_pathway = ""
+            pathway_table.data = []
+            pathway_msg.value = ""
+        gene = change["new"]
+        if gene and on_gene_selected is not None:
+            try:
+                on_gene_selected(gene)
+            except Exception:
+                logger.exception("Error handling gene selection for %s", gene)
+        render_selected()
+
+    def detach(change):
+        if table not in change["new"]:
+            cancel_pending()
+            table.unobserve(on_gene_click, names="selected_gene")
+            results.unobserve(detach, names="children")
+
+    results.children = [table]
+    results.observe(detach, names="children")
+    table.observe(on_gene_click, names="selected_gene")
+    if initial_gene:
+        table.selected_gene = initial_gene
+    return render_selected
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -127,7 +262,7 @@ def show_directional_results(
     gene_display_name: Optional[Callable[[str], str]] = None,
     gene_annotation_species: str | int = "human",
     reactome_species: str | int = "human",
-) -> None:
+) -> Callable[[], None]:
     """Populate the sidebar with gene correlation results and wire pathway interactions.
 
     Parameters
@@ -168,6 +303,10 @@ def show_directional_results(
         Callback invoked when the user clicks *Clear Results*.
     log:
         Debug logging callable (e.g. ``self._log``).
+
+    Returns
+    -------
+    Callback to reveal the current gene without replaying the click.
     """
     all_results = []
     for i, result in enumerate(directional_results):
@@ -232,36 +371,8 @@ def show_directional_results(
         overflow="auto",
     )
 
-    def render_gene(gene: str) -> None:
-        if not gene:
-            return
-        log(f"[UI] gene clicked: {gene!r}")
+    def plot(gene: str) -> None:
         try:
-            if on_gene_selected is not None:
-                on_gene_selected(gene)
-
-            if show_gene_details is not None and not show_gene_details():
-                pathway_table_container.layout.display = "none"
-                reactome_diagram_container.layout.display = "none"
-                return
-
-            description = _fetch_gene_description_for_display(
-                gene,
-                species=gene_annotation_species,
-                gene_display_name=gene_display_name,
-            )
-            gene_description.value = _format_gene_description(gene, description)
-
-            pathways = fetch_pathways(gene, species=reactome_species)
-            pathway_table_widget.data = pathways
-            pathway_table_container.layout.display = "flex"
-            pathway_msg.value = (
-                f"<em>No Reactome pathways found for <b>{gene}</b>.</em>"
-                if len(pathways) == 0
-                else f"<b>Reactome pathways for {gene}</b>"
-            )
-            reactome_diagram_container.layout.display = "none"
-
             if not active_selection or len(active_selection.points) == 0:
                 log("No selections available for gene projection plot.")
                 return
@@ -332,23 +443,24 @@ def show_directional_results(
                 for p, e in zip(proj, expr)
             ]
             gene_proj_plot.data = plot_data
-            plot_box.layout.display = "block"
             gene_proj_plot.gene = gene
+            plot_box.layout.display = "block"
             log(
                 f"[plot] {gene}: n={len(plot_data)} "
                 f"proj=[{proj.min():.3f},{proj.max():.3f}]"
             )
         except Exception:
-            logger.exception("Error handling gene click")
-
-    def on_gene_click(change):
-        render_gene(change["new"])
+            logger.exception("Error rendering projection plot for %s", gene)
 
     interactive_svg_widget = InteractiveSVG()
 
     def on_pathway_click(change):
         pathway_id = change["new"]
-        if not pathway_id:
+        if (
+            not pathway_id
+            or gene_table_widget not in selections_predicates.children
+            or not any(row["stId"] == pathway_id for row in pathway_table_widget.data)
+        ):
             return
         if on_pathway_selected is not None:
             on_pathway_selected(pathway_id)
@@ -360,12 +472,24 @@ def show_directional_results(
         reactome_diagram_container.layout.display = "block"
         log(f"[SVG] Loaded Reactome diagram for {pathway_id}")
 
-    gene_table_widget.observe(on_gene_click, names=["selected_gene"])
     pathway_table_widget.observe(on_pathway_click, names=["selected_pathway"])
-    selections_predicates.children = [gene_table_widget]
-    if initial_gene:
-        render_gene(initial_gene)
     log("Showing directional results...")
+    return _wire_gene_details(
+        table=gene_table_widget,
+        results=selections_predicates,
+        diagram=reactome_diagram_container,
+        plot_box=plot_box,
+        plot=plot,
+        description=gene_description,
+        description_species=gene_annotation_species,
+        gene_display_name=gene_display_name,
+        on_gene_selected=on_gene_selected,
+        show_gene_details=show_gene_details,
+        initial_gene=initial_gene,
+        pathway_table=pathway_table_widget,
+        pathway_msg=pathway_msg,
+        reactome_species=reactome_species,
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -389,7 +513,7 @@ def show_diffexpr_results(
     show_gene_details: Optional[Callable[[], bool]] = None,
     gene_display_name: Optional[Callable[[str], str]] = None,
     gene_annotation_species: str | int = "human",
-) -> None:
+) -> Optional[Callable[[], None]]:
     """Populate the sidebar with differential expression results and violin plots.
 
     Parameters
@@ -428,6 +552,10 @@ def show_diffexpr_results(
         Species filter passed to MyGene.info gene annotation lookups.
     log:
         Debug logging callable.
+
+    Returns
+    -------
+    Callback to reveal the selected gene, or None for an empty result set.
     """
     if not diff_results:
         _clear_results(
@@ -474,38 +602,22 @@ def show_diffexpr_results(
         [title, violin],
         layout=Layout(
             flex="0 0 auto",
-            height="270px",
-            max_height="270px",
+            # The cell counts can wrap above the 220px violin canvas.
+            height="auto",
             min_height="270px",
             padding="0px",
-            overflow="hidden",
+            overflow="visible",
             align_self="stretch",
             display="none",
         ),
     )
     pathway_table_container.children = [gene_description, plot_box]
+    pathway_table_container.layout.overflow = "auto"
     pathway_table_container.layout.display = "block"
     reactome_diagram_container.layout.display = "none"
 
-    def render_gene(gene: str) -> None:
-        if not gene:
-            return
+    def plot(gene: str) -> None:
         try:
-            if on_gene_selected is not None:
-                on_gene_selected(gene)
-
-            if show_gene_details is not None and not show_gene_details():
-                pathway_table_container.layout.display = "none"
-                reactome_diagram_container.layout.display = "none"
-                return
-
-            description = _fetch_gene_description_for_display(
-                gene,
-                species=gene_annotation_species,
-                gene_display_name=gene_display_name,
-            )
-            gene_description.value = _format_gene_description(gene, description)
-
             X, var_names, _ = de_source_fn()
             if gene not in var_names:
                 return
@@ -562,20 +674,26 @@ def show_diffexpr_results(
                 "background": bg_hist.tolist(),
             }
             title.value = (
-                f"<b>{gene}</b> — selected n={sel.size}, "
+                f"<b>{escape(gene)}</b> — selected n={sel.size}, "
                 f"background n={n_obs - sel.size} (sampled)"
             )
             plot_box.layout.display = "block"
         except Exception:
-            logger.exception("Error rendering differential plot")
+            logger.exception("Error rendering differential plot for %s", gene)
 
-    def on_gene_click(change):
-        render_gene(change["new"])
-
-    gene_table_widget.observe(on_gene_click, names=["selected_gene"])
-    selections_predicates.children = [gene_table_widget]
-    if initial_gene:
-        render_gene(initial_gene)
+    return _wire_gene_details(
+        table=gene_table_widget,
+        results=selections_predicates,
+        diagram=reactome_diagram_container,
+        plot_box=plot_box,
+        plot=plot,
+        description=gene_description,
+        description_species=gene_annotation_species,
+        gene_display_name=gene_display_name,
+        on_gene_selected=on_gene_selected,
+        show_gene_details=show_gene_details,
+        initial_gene=initial_gene,
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────

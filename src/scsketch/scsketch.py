@@ -161,6 +161,7 @@ class ScSketch:
         self.reactome_species = reactome_species
         self.extra_views: dict[str, Scatter] = dict(extra_views or {})
         self._multi_view_syncing = False
+        self._render_selected_gene = None
         # Extra views fill the details column: full width ("auto") and roughly the
         # main plot's height (the column is as tall as the main plot panel; the
         # chip above and toolbar below the view take the few pixels of slack).
@@ -304,7 +305,7 @@ class ScSketch:
         ctrl.compute_predicates.description = "Clear Results"
         ctrl.compute_predicates.on_click(self._clear_predicates)
 
-        show_directional_results(
+        self._render_selected_gene = show_directional_results(
             directional_results,
             selections_predicates=ctrl.selections_predicates,
             pathway_table_container=ctrl.pathway_table_container,
@@ -333,7 +334,7 @@ class ScSketch:
         initial_gene=None,
     ):
         ctrl = self._ctrl
-        show_diffexpr_results(
+        self._render_selected_gene = show_diffexpr_results(
             diff_results,
             selection_label,
             selected_indices=selected_indices,
@@ -388,6 +389,7 @@ class ScSketch:
 
     def _clear_results_display(self, message: str | None = None):
         ctrl = self._ctrl
+        self._render_selected_gene = None
         clear_results(
             ctrl.selections_predicates,
             ctrl.pathway_table_container,
@@ -584,6 +586,8 @@ class ScSketch:
         else:
             ctrl.multi_view_container.layout.display = "none"
             if ctrl.pathway_table_container.children:
+                if self._render_selected_gene is not None:
+                    self._render_selected_gene()
                 ctrl.pathway_table_container.layout.display = (
                     "block" if self.analysis_mode == "differential" else "flex"
                 )
